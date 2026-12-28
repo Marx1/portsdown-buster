@@ -67,6 +67,7 @@ ANALOGCAMSTANDARD=$(get_config_var analogcamstandard $PCONFIGFILE)
 VNCADDR=$(get_config_var vncaddr $PCONFIGFILE)
 
 AUDIO_PREF=$(get_config_var audio $PCONFIGFILE)
+MICGAIN=$(get_config_var micgain $PCONFIGFILE)
 CAPTIONON=$(get_config_var caption $PCONFIGFILE)
 OPSTD=$(get_config_var outputstandard $PCONFIGFILE)
 DISPLAY=$(get_config_var display $PCONFIGFILE)
@@ -167,6 +168,16 @@ esac
 
 # Look up the capture device names and parameters
 detect_audio
+
+# Set USB microphone capture gain before starting audio capture.
+# Use the Portsdown 4 gain range (1-30), defaulting to 10 for safety.
+if ! [[ "$MICGAIN" =~ ^([1-9]|[12][0-9]|30)$ ]]; then
+  MICGAIN=10
+fi
+let MICGAIN_PERCENT=MICGAIN*10/3
+amixer -c 1 -- sset Mic Capture "${MICGAIN_PERCENT}%" >/dev/null 2>&1
+amixer -c 2 -- sset Mic Capture "${MICGAIN_PERCENT}%" >/dev/null 2>&1
+
 detect_video
 ANALOGCAMNAME=$VID_USB
 

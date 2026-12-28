@@ -23,62 +23,42 @@ Our thanks to Evariste and all the other contributors to this community project.
 
 The preferred installation method only needs a Windows PC connected to the same (internet-connected) network as your Raspberry Pi.  Do not connect a keyboard or HDMI display directly to your Raspberry Pi.
 
-- First download the 2023-05-03 release of Raspberry Pi OS Lite (Legacy) on to your Windows PC from here 
+1. First download the 2023-05-03 release of Raspberry Pi OS Lite (Legacy) on to your Windows PC from here 
 https://downloads.raspberrypi.org/raspios_oldstable_lite_armhf/images/raspios_oldstable_lite_armhf-2023-05-03/2023-05-03-raspios-buster-armhf-lite.img.xz
 
-- Unzip the image (using 7zip as it is a .xz compressed file) and then transfer it to a Micro-SD Card using Win32diskimager https://sourceforge.net/projects/win32diskimager/
+2. Unzip the image (using 7zip as it is a .xz compressed file) and then transfer it to a Micro-SD Card using Win32diskimager https://sourceforge.net/projects/win32diskimager/ OR the official raspberry pi imager. (If you use the official raspberry pi imager, DO NOT customize anything outside of adding SSH keys or timezone. The username MUST stay pi.)
 
-- Before you remove the card from your Windows PC, look at the card with windows explorer; the volume should be labeled "boot".  Create a new empty file called ssh in the top-level (root) directory by right-clicking, selecting New, Text Document, and then change the name to ssh (not ssh.txt).  You should get a window warning about changing the filename extension.  Click OK.  If you do not get this warning, you have created a file called ssh.txt and you need to rename it ssh.  IMPORTANT NOTE: by default, Windows (all versions) hides the .txt extension on the ssh file.  To change this, in Windows Explorer, select File, Options, click the View tab, and then untick "Hide extensions for known file types". Then click OK.
+3. Look at the card with windows explorer; the volume should be labeled "boot". 
+   IF YOU DONT: Remove the SD card and plug it back in. If it still doesn't show up, rick click start and goto  up disk management, Find the sd card that has a label as "boot" and right click, and select "change drive letters and paths" then ADD a drive letter (any letter is fine)
+   
+   Create a new empty file called ssh in the top-level (root) directory by right-clicking, selecting New, Text Document, and then change the name to ssh (not ssh.txt).  
+   You should get a window warning about changing the filename extension.  Click OK.  
+   **If you do not get this warning, you have created a file called ssh.txt and you need to rename it ssh.**
+     IMPORTANT NOTE: by default, Windows (all versions) hides the .txt extension on the ssh file.  To change this, in Windows Explorer, select File, Options, click the View tab, and then untick "Hide extensions for known file types". Then click OK.
 
-- If you have a Pi Camera and/or touchscreen display, you can connect them now.  Power up the RPi with the new card inserted, and a network connection.  Do not connect a keyboard or HDMI display to the Raspberry Pi. 
+4. If you have a Pi Camera and/or touchscreen display, you can connect them now.  Power up the RPi with the new card inserted, and a network connection.  Do not connect a keyboard or HDMI display to the Raspberry Pi. 
 
-- Find the IP address of your Raspberry Pi using an IP Scanner (such as Advanced IP Scanner http://filehippo.com/download_advanced_ip_scanner/ for Windows, or Fing on an iPhone) to get the RPi's IP address 
+5. Find the IP address of your Raspberry Pi using an IP Scanner (such as Advanced IP Scanner http://filehippo.com/download_advanced_ip_scanner/ for Windows, or Fing on an iPhone) to get the RPi's IP address. If you use Ubiquiti Unifi, you can find it in your Unifi console.
 
-- From your windows PC use Putty (http://www.chiark.greenend.org.uk/~sgtatham/putty/download.html) to log in to the IP address that you noted earlier.  You will get a Security warning the first time you try; this is normal.
+6. From your windows PC use Putty (http://www.chiark.greenend.org.uk/~sgtatham/putty/download.html) to log in to the IP address that you noted earlier.  You will get a Security warning the first time you try; this is normal.
 
-- Log in (user: pi, password: raspberry) then cut and paste the following code in, one line at a time:
+7. Log in (user: pi, password: raspberry) then cut and paste the following code in, one line at a time:
 
 ```sh
 wget https://raw.githubusercontent.com/BritishAmateurTelevisionClub/portsdown-buster/master/install.sh
 chmod +x install.sh
-./install.sh
+./install.sh -u Marx1
 ```
 
-The initial build can take between 45 minutes and one hour, however it does not need any user input, so go and make a cup of coffee and keep an eye on the touchscreen.  When the build is finished the Pi will reboot and start-up with the touchscreen menu.
+  The initial build can take between 45 minutes and one hour, however it does not need any user input, so go and make a cup of coffee and keep an eye on the touchscreen.  When the build is finished the Pi will reboot and start-up with the touchscreen menu.
 
-- If your ISP is Virgin Media and you receive an error after entering the wget line: 'GnuTLS: A TLS fatal alert has been received.', it may be that your ISP is blocking access to GitHub.  If (only if) you get this error with Virgin Media, paste the following command in, and press return.
-```sh
-sudo sed -i 's/^#name_servers.*/name_servers=8.8.8.8/' /etc/resolvconf.conf
-```
-Then reboot, and try again.  The command asks your RPi to use Google's DNS, not your ISP's DNS.
+8. Access the portsdown menu via /home/pi/rpidatv/scripts/menu.sh and goto station and set your callsign. Everything else is already set.
 
-- If your ISP is BT, you will need to make sure that "BT Web Protect" is disabled so that you are able to download the software.
+The DEFAULT configuration for this build is built to run as the norma Fred board setup is:
 
-- For French menus and keyboard, replace the last line above with 
-```sh
-./install.sh fr
-```
-
-- When it has finished, the installation will reboot.  If you have a Waveshare or 7 inch touchscreen fitted, the touchscreen should be activated.  You will need to log in to the console to set up any other displays or advanced options.
-
-Note that you do not need to load any touchscreen drivers - if the touchscreen does not work try powering off and on again.
-
-After initial installation, on selecting transmit, the RPi is configured to generate a direct RF output (from GPIO pin 32) on 437 MHz at 333KS using the BATC Portsdown logo image as the source.  
-
-# Advanced notes
-
-To load the development version, cut and paste in the following lines:
-
-```sh
-wget https://raw.githubusercontent.com/davecrump/portsdown-buster/master/install.sh
-chmod +x install.sh
-./install.sh -d
-```
-
-To load a version from your own GitHub repo (github.com/your_account/portsdown-buster), cut, paste and amend the following lines:
-```sh
-wget https://raw.githubusercontent.com/your_account/portsdown-buster/master/install.sh
-chmod +x install.sh
-./install.sh -u your_account
-```
-The alternative github user account will need to include forks of both the portsdown and avc2ts repositories.
+- DVB-S2 on 1279mhz
+- 2222 ksymbols/s
+- 1/2 FEC
+- Analog Cam input
+- Fred Board/BATC Modulator Board
+- Auto TX on boot.
