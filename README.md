@@ -54,9 +54,9 @@ chmod +x install.sh
 
 8. Access the portsdown menu via /home/pi/rpidatv/scripts/menu.sh and goto station and set your callsign. Everything else is already set.
 
-The DEFAULT configuration for this build is built to run as the norma Fred board setup is:
+The DEFAULT configuration for this build is built to run as the normal Fred board setup is:
 
-- DVB-S2 on 1279mhz
+- DVB-S2 on 1273mhz
 - 2222 ksymbols/s
 - 1/2 FEC
 - Analog Cam input
