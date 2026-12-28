@@ -12,6 +12,9 @@ PCONFIGFILE="/home/pi/rpidatv/scripts/portsdown_config.txt"
 JCONFIGFILE="/home/pi/rpidatv/scripts/jetson_config.txt"
 PATH_LIME_CAL="/home/pi/rpidatv/scripts/limecalfreq.txt"
 
+# Global FFmpeg audio processing filter (use anull to bypass)
+AUDIO_FILTER="highpass=f=80,acompressor=threshold=0.178:ratio=3:attack=200:release=1500:makeup=1.585:knee=4:detection=rms:link=maximum,alimiter=limit=0.708:attack=5:release=150:level=0"
+
 ############# MAKE SURE THAT WE KNOW WHERE WE ARE ##################
 
 cd /home/pi
@@ -184,14 +187,8 @@ fi
 
 ########### Set 480p Output Format if compatible and required ###############
 
-let IMAGE_HEIGHT=576
-
-if [ "$MODE_INPUT" == "CAMMPEG-2" ] || [ "$MODE_INPUT" == "ANALOGMPEG-2" ]; then
-  # Set IMAGE_HEIGHT
-  if [ "$OPSTD" == "480" ]; then
-    let IMAGE_HEIGHT=480
-  fi
-fi
+# NTSC transmit raster (independent of capture size).
+let IMAGE_HEIGHT=480
 
 ######################### Calculate the output frequncy in Hz ###############
 
@@ -370,47 +367,6 @@ if [ "$MODE_INPUT" == "CAMMPEG-2" ] || [ "$MODE_INPUT" == "ANALOGMPEG-2" ] \
     let BITRATE_VIDEO=(BITRATE_TS*75)/100-10000
   fi
 
-  # And the image size for MPEG-2
-  # Increase video resolution for CAMHDMPEG-2 and CAM16MPEG-2
-  if [ "$MODE_INPUT" == "CAMHDMPEG-2" ] && [ "$BITRATE_VIDEO" -gt 500000 ]; then
-    VIDEO_WIDTH=1280
-    VIDEO_HEIGHT=720
-    VIDEO_FPS=15
-  elif [ "$MODE_INPUT" == "CAM16MPEG-2" ] && [ "$BITRATE_VIDEO" -gt 500000 ]; then
-    VIDEO_WIDTH=1024
-    VIDEO_HEIGHT=576
-    VIDEO_FPS=15
-  else
-    # Reduce video resolution at low bit rates
-    if [ "$BITRATE_VIDEO" -lt 170000 ]; then
-      VIDEO_WIDTH=160
-      VIDEO_HEIGHT=140
-    else
-      if [ "$BITRATE_VIDEO" -lt 300000 ]; then
-        VIDEO_WIDTH=352
-        VIDEO_HEIGHT=288
-      else
-        VIDEO_WIDTH=720
-        VIDEO_HEIGHT=$IMAGE_HEIGHT
-      fi
-    fi
-    if [ "$BITRATE_VIDEO" -lt 100000 ]; then
-      VIDEO_WIDTH=96
-      VIDEO_HEIGHT=80
-    fi
-
-    # Reduce MPEG-2 frame rate at low bit rates
-    if [ "$BITRATE_VIDEO" -lt 150000 ]; then  # was 300000
-      VIDEO_FPS=15
-    else
-      # Switch to 30 fps if required
-      if [ "$IMAGE_HEIGHT" == "480" ]; then
-        VIDEO_FPS=30
-      else
-        VIDEO_FPS=25
-      fi
-    fi
-  fi
 else # h264
   if [ "$AUDIO_CHANNELS" != 0 ]; then                 # H264 or H265 with AAC audio
     ARECORD_BUF=55000     # arecord buffer in us
@@ -421,21 +377,26 @@ else # h264
     let BITRATE_VIDEO=($BITRATE_TS-12000)*725/1000
   fi
 
-  # Set the H264 image size
-  if [ "$BITRATE_VIDEO" -gt 190000 ]; then  # 333KS FEC 1/2 or better
-    VIDEO_WIDTH=704
-    VIDEO_HEIGHT=576
-    VIDEO_FPS=25
-  else
-    VIDEO_WIDTH=352
-    VIDEO_HEIGHT=288
-    VIDEO_FPS=25
-  fi
-  if [ "$BITRATE_VIDEO" -lt 100000 ]; then
-    VIDEO_WIDTH=160
-    VIDEO_HEIGHT=120
-  fi
 fi
+
+# Use the full NTSC raster regardless of bitrate or aspect ratio.
+VIDEO_WIDTH=720
+VIDEO_HEIGHT=$IMAGE_HEIGHT
+VIDEO_FPS=30
+if [ "$MODE_INPUT" == "ANALOGMPEG-2" ] || [ "$MODE_INPUT" == "ANALOG16MPEG-2" ]; then
+  VIDEO_FPS="30000/1001"
+fi
+
+# MPEG-2 uses a 720x480 raster for both 4:3 and anamorphic widescreen.
+TX_WIDTH=$VIDEO_WIDTH
+TX_HEIGHT=$VIDEO_HEIGHT
+TX_FPS=$VIDEO_FPS
+TX_SAR="8/9"
+case "$MODE_INPUT" in
+  *16MPEG-2 | *HDMPEG-2)
+    TX_SAR="32/27"
+  ;;
+esac
 
 # Set IDRPeriod for avc2ts
 # Default is 100, ie one every 4 sec at 25 fps
@@ -586,29 +547,6 @@ case "$MODE_INPUT" in
       exit
     fi
 
-    # Allow for Widescreen modes
-
-    if [ "$FORMAT" == "16:9" ]; then
-      VIDEO_WIDTH=1024
-      VIDEO_HEIGHT=576
-    elif [ "$FORMAT" == "720p" ] || [ "$FORMAT" == "1080p" ]; then
-      VIDEO_WIDTH=1280
-      VIDEO_HEIGHT=720
-    else
-      # Set the image size depending on bitrate (except for widescreen)
-      if [ "$BITRATE_VIDEO" -gt 190000 ]; then  # 333KS FEC 1/2 or better
-        VIDEO_WIDTH=768
-        VIDEO_HEIGHT=576
-      else
-        VIDEO_WIDTH=384
-        VIDEO_HEIGHT=288
-      fi
-      if [ "$BITRATE_VIDEO" -lt 100000 ]; then
-        VIDEO_WIDTH=160
-        VIDEO_HEIGHT=112
-      fi
-    fi
-
     # Free up Pi Camera for direct OMX Coding by removing driver
     sudo modprobe -r bcm2835_v4l2
 
@@ -688,31 +626,12 @@ case "$MODE_INPUT" in
   #============================================ MPEG-2 PI CAM INPUT MODE =============================================================
   "CAMMPEG-2"|"CAMHDMPEG-2"|"CAM16MPEG-2")
 
-# Set up the command for the MPEG-2 Callsign caption
-# Note that spaces are not allowed in the CAPTION string below!
-
-# Put caption at the bottom of the screen with locator for US users
-if [ "$IMAGE_HEIGHT" == "480" ]; then
-  if [ "$CAPTIONON" == "on" ]; then
-    CAPTION="drawtext=fontfile=/usr/share/fonts/truetype/ttf-dejavu/DejaVuSans.ttf:\
-text=$CALL-$LOCATOR:fontcolor=white:fontsize=36:box=1:boxcolor=black@0.5:boxborderw=5:\
-x=(w/2-(text_w/2)):y=(h-text_h-40)"
-    VF="-vf "
-  else
+    # Put the callsign and locator at the bottom of the NTSC picture.
     CAPTION=""
-    VF=""    
-  fi
-else
-  if [ "$CAPTIONON" == "on" ]; then
-    CAPTION="drawtext=fontfile=/usr/share/fonts/truetype/ttf-dejavu/DejaVuSans.ttf:\
-text=$CALL:fontcolor=white:fontsize=36:box=1:boxcolor=black@0.5:boxborderw=5:\
-x=w/10:y=(h/4-text_h)/2"
-    VF="-vf "
-  else
-    CAPTION=""
-    VF=""    
-  fi
-fi
+    if [ "$CAPTIONON" == "on" ]; then
+      printf "%s" "$CALL-$LOCATOR" > /tmp/portsdown_picam_caption.txt
+      CAPTION="drawtext=fontfile=/usr/share/fonts/truetype/ttf-dejavu/DejaVuSans.ttf:textfile=/tmp/portsdown_picam_caption.txt:fontcolor=white:fontsize=36:box=1:boxcolor=black@0.5:boxborderw=5:x=(w/2-(text_w/2)):y=(h-text_h-40)"
+    fi
 
     # Size the viewfinder
     if [ "$DISPLAY" == "Element14_7" ]; then
@@ -757,7 +676,7 @@ fi
       "STREAMER")
         if [ "$VIDEO_WIDTH" -lt 720 ]; then
           VIDEO_WIDTH=720
-          VIDEO_HEIGHT=576
+          VIDEO_HEIGHT=$TX_HEIGHT
         fi
         # No code for beeps here
         sudo modprobe bcm2835_v4l2
@@ -765,9 +684,8 @@ fi
           $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG -thread_queue_size 2048 \
             -f v4l2 -input_format h264 -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" \
             -i $VID_PICAM \
-            $VF $CAPTION -framerate 25 \
-            -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" -c:v h264_omx -b:v 576k \
-            -g 25 \
+            -vf "scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p,${CAPTION:-null}" -c:v h264_omx -b:v 576k \
+            -g 30 \
             -f flv $STREAM_URL/$STREAM_KEY &
         else
           $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG -itsoffset "$ITS_OFFSET" \
@@ -775,10 +693,9 @@ fi
             -i $VID_PICAM -thread_queue_size 2048 \
             -f alsa -ac $AUDIO_CHANNELS -ar $AUDIO_SAMPLE \
             -i hw:$AUDIO_CARD_NUMBER,0 \
-            $VF $CAPTION -framerate 25 \
-            -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" -c:v h264_omx -b:v 512k \
+            -vf "scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p,${CAPTION:-null}" -c:v h264_omx -b:v 512k \
             -ar 22050 -ac $AUDIO_CHANNELS -ab 64k \
-            -g 25 \
+            -g 30 \
             -f flv $STREAM_URL/$STREAM_KEY &
         fi
       ;;
@@ -787,38 +704,38 @@ fi
 
           # ******************************* MPEG-2 VIDEO WITH NO AUDIO ************************************
 
-          sudo nice -n -30 $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG \
+          sudo nice -n -30 $PATHRPI"/ffmpeg" -nostdin -loglevel $MODE_DEBUG \
             -analyzeduration 0 -probesize 2048  -fpsprobesize 0 -thread_queue_size 512\
             -f v4l2 -framerate $VIDEO_FPS -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT"\
             -i $VID_PICAM -fflags nobuffer \
             \
-            $VF $CAPTION -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v  $BITRATE_VIDEO\
+            -filter_complex "[0:v]scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p,${CAPTION:-null}[v]" -map "[v]" -c:v mpeg2video -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v $BITRATE_VIDEO \
             -f mpegts  -blocksize 1880 \
             -mpegts_original_network_id 1 -mpegts_transport_stream_id 1 \
             -mpegts_service_id $SERVICEID \
             -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" -streamid 1:"$PIDAUDIO" \
             -metadata service_provider=$CHANNEL -metadata service_name=$CALL \
-            -muxrate $BITRATE_TS -y $OUTPUT &
+            -muxrate $BITRATE_TS -y "$OUTPUT" &
 
         elif [ "$AUDIO_CARD" == "0" ] && [ "$AUDIO_CHANNELS" == "1" ]; then
 
           # ******************************* MPEG-2 VIDEO WITH BEEP ************************************
 
-          sudo nice -n -30 $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG \
+          sudo nice -n -30 $PATHRPI"/ffmpeg" -nostdin -loglevel $MODE_DEBUG \
             -analyzeduration 0 -probesize 2048  -fpsprobesize 0 -thread_queue_size 512\
             -f v4l2 -framerate $VIDEO_FPS -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT"\
             -i $VID_PICAM -fflags nobuffer \
             \
-            -f lavfi -ac 1 \
+            -f lavfi \
             -i "sine=frequency=500:beep_factor=4:sample_rate=44100:duration=0" \
             \
-            $VF $CAPTION -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v  $BITRATE_VIDEO\
+            -filter_complex "[0:v]scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p,${CAPTION:-null}[v]" -map "[v]" -c:v mpeg2video -map 1:a:0 -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v $BITRATE_VIDEO \
             -f mpegts  -blocksize 1880 -acodec mp2 -b:a 64K -ar 44100 -ac $AUDIO_CHANNELS\
             -mpegts_original_network_id 1 -mpegts_transport_stream_id 1 \
             -mpegts_service_id $SERVICEID \
             -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" -streamid 1:"$PIDAUDIO" \
             -metadata service_provider=$CHANNEL -metadata service_name=$CALL \
-            -muxrate $BITRATE_TS -y $OUTPUT &
+            -muxrate $BITRATE_TS -y "$OUTPUT" &
 
         else
 
@@ -827,21 +744,22 @@ fi
           # PCR PID ($PIDSTART) seems to be fixed as the same as the video PID.  nice -n -30 
           # PMT, Vid and Audio PIDs can all be set. 
 
-          sudo $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG -itsoffset "$ITS_OFFSET"\
-            -analyzeduration 0 -probesize 2048  -fpsprobesize 0 -thread_queue_size 512\
+          sudo $PATHRPI"/ffmpeg" -nostdin -loglevel $MODE_DEBUG -itsoffset "$ITS_OFFSET"\
+            -analyzeduration 0 -probesize 2048  -fpsprobesize 0 -thread_queue_size 512 \
             -f v4l2 -framerate $VIDEO_FPS -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT"\
             -i $VID_PICAM -fflags nobuffer \
             \
-            -f alsa -ac $AUDIO_CHANNELS -ar $AUDIO_SAMPLE \
-            -i hw:$AUDIO_CARD_NUMBER,0 \
+            -f alsa -thread_queue_size 2048 -channels $AUDIO_CHANNELS -sample_rate $AUDIO_SAMPLE \
+            -i plughw:$AUDIO_CARD_NUMBER,0 \
             \
-            $VF $CAPTION -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v  $BITRATE_VIDEO \
-            -f mpegts  -blocksize 1880 -acodec mp2 -b:a 64K -ar 44100 -ac $AUDIO_CHANNELS\
+            -filter_complex "[0:v]scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p,${CAPTION:-null}[v];[1:a]${AUDIO_FILTER}[a]"  -map "[v]" -c:v mpeg2video -map "[a]" -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v $BITRATE_VIDEO \
+            -acodec mp2 -b:a 64K -ar 44100 -ac $AUDIO_CHANNELS \
+            -f mpegts  -blocksize 1880 \
             -mpegts_original_network_id 1 -mpegts_transport_stream_id 1 \
             -mpegts_service_id $SERVICEID \
             -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" -streamid 1:"$PIDAUDIO" \
             -metadata service_provider=$CHANNEL -metadata service_name=$CALL \
-            -muxrate $BITRATE_TS -y $OUTPUT &
+            -muxrate $BITRATE_TS -y "$OUTPUT" &
         fi
       ;;
     esac
@@ -1002,13 +920,6 @@ fi
   #============================================ ANALOG and WEBCAM H264 =============================================================
   "ANALOGCAM" | "WEBCAMH264")
 
-    # Allow for experimental widescreen
-    FORMAT=$(get_config_var format $PCONFIGFILE)
-    if [ "$FORMAT" == "16:9" ]; then
-      VIDEO_WIDTH=768
-      VIDEO_HEIGHT=400
-    fi
-
     # Turn off the viewfinder (which would show Pi Cam)
     v4l2-ctl --overlay=0
 
@@ -1017,9 +928,7 @@ fi
       if [ "$ANALOGCAMINPUT" != "-" ]; then
         v4l2-ctl -d $ANALOGCAMNAME "--set-input="$ANALOGCAMINPUT
       fi
-      if [ "$ANALOGCAMSTANDARD" != "-" ]; then
-        v4l2-ctl -d $ANALOGCAMNAME "--set-standard="$ANALOGCAMSTANDARD
-      fi
+      v4l2-ctl -d "$ANALOGCAMNAME" --set-standard=ntsc
     else
       # Webcam in use, so set parameters depending on camera in use
 
@@ -1081,6 +990,9 @@ fi
       fi
       ANALOGCAMNAME=$VID_WEBCAM
     fi
+
+    VIDEO_WIDTH=$TX_WIDTH
+    VIDEO_HEIGHT=$TX_HEIGHT
 
     # If PiCam is present unload driver   
     vcgencmd get_camera | grep 'detected=1' >/dev/null 2>/dev/null
@@ -1414,83 +1326,56 @@ fi
     # "-00:00:0.2" works well at SR2000 on IQ mode
     ITS_OFFSET="-00:00:0.2"
 
-    # Sort out image size, video delay and scaling
+    # Keep capture format independent of the NTSC transmission raster.
     SCALE=""
-    case "$MODE_INPUT" in
-    ANALOG16MPEG-2)
-      SCALE="scale=512:288,"
-    ;;
-    WEBCAMMPEG-2)
-      if [ $C920Present == 1 ] || [ $C910Present == 1 ]; then
-        v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=640,height=480,pixelformat=0 \
+    WEBCAM_CAPTURE_FORMAT=""
+    if [ "$MODE_INPUT" == "ANALOGMPEG-2" ] || [ "$MODE_INPUT" == "ANALOG16MPEG-2" ]; then
+      SCALE="yadif=mode=send_frame:parity=auto:deint=all,"
+    else
+      VIDEO_WIDTH=640
+      VIDEO_HEIGHT=480
+      VIDEO_FPS=${WC_VIDEO_FPS:-30}
+      if [ "$C920Present" == "1" ] || [ "$C910Present" == "1" ]; then
+        v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=640,height=480,pixelformat=YUYV \
           --set-ctrl power_line_frequency=1
-        AUDIO_SAMPLE=32000
+        if [ "$AUDIO_CARD" == "1" ] && [ "$AUDIO_CARD_NUMBER" == "$WCAM" ]; then
+          AUDIO_SAMPLE=32000
+        fi
       fi
-      if [ $C270Present == 1 ]; then
+      # Newer C920: same 864x480 MJPEG capture and crop as Portsdown 4.
+      if [ "$NEWC920Present" == "1" ]; then
+        v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=864,height=480,pixelformat=MJPG \
+          --set-parm=30 --set-ctrl power_line_frequency=1
+        VIDEO_WIDTH=864
+        VIDEO_HEIGHT=480
+        VIDEO_FPS=30
+        WEBCAM_CAPTURE_FORMAT="-input_format mjpeg"
+        if [ "$TX_SAR" == "8/9" ]; then
+          SCALE="crop=720:480:72:0,"
+        fi
+      elif [ "$TX_SAR" == "32/27" ]; then
+        VIDEO_WIDTH=1280
+        VIDEO_HEIGHT=720
+      fi
+      if [ "$C270Present" == "1" ] || [ "$C310Present" == "1" ]; then
         ITS_OFFSET="-00:00:1.8"
       fi
-      if [ $C310Present == 1 ]; then
-        ITS_OFFSET="-00:00:1.8"
-      fi
-      VIDEO_WIDTH="640"
-      VIDEO_HEIGHT="480"
-      VIDEO_FPS=$WC_VIDEO_FPS
-    ;;
-    WEBCAM16MPEG-2)
-      if [ $C920Present == 1 ] || [ $C910Present == 1 ]; then
-        v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=1280,height=720,pixelformat=0 \
-          --set-ctrl power_line_frequency=1
-        AUDIO_SAMPLE=32000
-      fi
-      if [ $C270Present == 1 ]; then
-        ITS_OFFSET="-00:00:1.8"
-      fi
-      if [ $C310Present == 1 ]; then
-        ITS_OFFSET="-00:00:1.8"
-      fi
-      VIDEO_WIDTH="1280"
-      VIDEO_HEIGHT="720"
-      VIDEO_FPS=$WC_VIDEO_FPS
-      SCALE="scale=1024:576,"
-    ;;
-    WEBCAMHDMPEG-2)
-      if [ $C920Present == 1 ] || [ $C910Present == 1 ]; then
-        v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=1280,height=720,pixelformat=0 \
-          --set-ctrl power_line_frequency=1
-        AUDIO_SAMPLE=32000
-      fi
-      if [ $C270Present == 1 ]; then
-        ITS_OFFSET="-00:00:2.0"
-      fi
-      if [ $C310Present == 1 ]; then
-        ITS_OFFSET="-00:00:2.0"
-      fi
-      VIDEO_WIDTH="1280"
-      VIDEO_HEIGHT="720"
-      VIDEO_FPS=$WC_VIDEO_FPS
-    ;;
-    esac
+    fi
 
     # Turn off the viewfinder (which would show Pi Cam)
     v4l2-ctl --overlay=0
 
-    # Set up the command for the MPEG-2 Callsign caption
-    # Put caption at the bottom of the screen with locator for US users
-    if [ "$IMAGE_HEIGHT" == "480" ]; then
-      if [ "$CAPTIONON" == "on" ]; then
-        CAPTION="drawtext=fontfile=/usr/share/fonts/truetype/ttf-dejavu/DejaVuSans.ttf: \
-          text=\'$CALL-$LOCATOR\': fontcolor=white: fontsize=36: box=1: boxcolor=black@0.5: \
-          boxborderw=5: x=(w/2-(text_w/2)): y=(h-text_h-40), "
+    # Set up the MPEG-2 caption using a text file so locator punctuation
+    # (especially commas) cannot be interpreted as FFmpeg filter separators.
+    CAPTION=""
+    if [ "$CAPTIONON" == "on" ]; then
+      CAPTION_FILE="/tmp/portsdown_analog_caption.txt"
+      if [ "$IMAGE_HEIGHT" == "480" ]; then
+        printf '%s' "$CALL-$LOCATOR" > "$CAPTION_FILE"
+        CAPTION="drawtext=fontfile=/usr/share/fonts/truetype/ttf-dejavu/DejaVuSans.ttf:textfile=$CAPTION_FILE:fontcolor=white:fontsize=36:box=1:boxcolor=black@0.5:boxborderw=5:x=(w-text_w)/2:y=h-text_h-40,"
       else
-        CAPTION=""
-      fi
-    else
-      if [ "$CAPTIONON" == "on" ]; then
-        CAPTION="drawtext=fontfile=/usr/share/fonts/truetype/ttf-dejavu/DejaVuSans.ttf: \
-          text=\'$CALL\': fontcolor=white: fontsize=36: box=1: boxcolor=black@0.5: \
-          boxborderw=5: x=w/10: y=(h/4-text_h)/2, "
-      else
-        CAPTION=""    
+        printf '%s' "$CALL" > "$CAPTION_FILE"
+        CAPTION="drawtext=fontfile=/usr/share/fonts/truetype/ttf-dejavu/DejaVuSans.ttf:textfile=$CAPTION_FILE:fontcolor=white:fontsize=36:box=1:boxcolor=black@0.5:boxborderw=5:x=w/10:y=(h/4-text_h)/2,"
       fi
     fi
 
@@ -1500,10 +1385,8 @@ fi
       if [ "$ANALOGCAMINPUT" != "-" ]; then
         v4l2-ctl -d $ANALOGCAMNAME "--set-input="$ANALOGCAMINPUT
       fi
-      # Set PAL or NTSC standard
-      if [ "$ANALOGCAMSTANDARD" != "-" ]; then
-        v4l2-ctl -d $ANALOGCAMNAME "--set-standard="$ANALOGCAMSTANDARD
-      fi
+      # Force NTSC-M for analog video capture
+      v4l2-ctl -d "$ANALOGCAMNAME" --set-standard=ntsc
     else
       VID_USB=$VID_WEBCAM
     fi
@@ -1531,46 +1414,24 @@ fi
 
     case "$MODE_OUTPUT" in
       "STREAMER")
-        if [ "$VIDEO_WIDTH" -lt 720 ]; then
-          VIDEO_WIDTH=720
-          VIDEO_HEIGHT=576
-        fi
-        if [ "$FORMAT" == "16:9" ]; then
-          #SCALE="scale=512:288,"
-          if [ $C920Present == 1 ] || [ $C910Present == 1 ]; then
-            v4l2-ctl --device="$VID_USB" --set-fmt-video=width=800,height=448,pixelformat=0 \
-              --set-ctrl power_line_frequency=1
-          fi
-          VIDEO_WIDTH=800
-          VIDEO_HEIGHT=448
-        elif [ "$FORMAT" == "720p" ] || [ "$FORMAT" == "1080p" ]; then
-          if [ $C920Present == 1 ] || [ $C910Present == 1 ]; then
-            v4l2-ctl --device="$VID_USB" --set-fmt-video=width=1024,height=576,pixelformat=0 \
-              --set-ctrl power_line_frequency=1
-          fi
-          VIDEO_WIDTH=1024
-          VIDEO_HEIGHT=576
-        else
-          SCALE=""
-        fi
         if [ "$AUDIO_CARD" == "0" ]; then
           # No audio
           $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG -thread_queue_size 2048\
-            -f v4l2 -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" \
+            -f v4l2 $WEBCAM_CAPTURE_FORMAT -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" \
             -i $VID_USB \
-            -framerate 25 -c:v h264_omx -b:v 576k \
-            -vf "$CAPTION""$SCALE"yadif=0:1:0 -g 25 \
+            -c:v h264_omx -b:v 576k \
+            -vf "${SCALE}scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p,${CAPTION}null" -g 30 \
             -f flv $STREAM_URL/$STREAM_KEY &
        else
           # With audio
           $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG -thread_queue_size 2048\
-            -f v4l2 -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" \
+            -f v4l2 $WEBCAM_CAPTURE_FORMAT -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" \
             -i $VID_USB \
             -f alsa -thread_queue_size 2048 -ac $AUDIO_CHANNELS -ar $AUDIO_SAMPLE \
             -i hw:$AUDIO_CARD_NUMBER,0 \
-            -framerate 25 -c:v h264_omx -b:v 512k \
+            -c:v h264_omx -b:v 512k \
             -ar 22050 -ac $AUDIO_CHANNELS -ab 64k \
-            -vf "$CAPTION""$SCALE"yadif=0:1:0 -g 25 \
+            -vf "${SCALE}scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p,${CAPTION}null" -g 30 \
             -f flv $STREAM_URL/$STREAM_KEY &
         fi
 
@@ -1588,40 +1449,40 @@ fi
 
         # ******************************* MPEG-2 ANALOG VIDEO WITH NO AUDIO ************************************
 
-        sudo nice -n -30 $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG \
+        sudo nice -n -30 $PATHRPI"/ffmpeg" -nostdin -loglevel $MODE_DEBUG \
           -analyzeduration 0 -probesize 2048  -fpsprobesize 0 -thread_queue_size 512 \
-          -f v4l2 -framerate $VIDEO_FPS -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" \
+          -f v4l2 $WEBCAM_CAPTURE_FORMAT -framerate $VIDEO_FPS -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" \
           -i $VID_USB -fflags nobuffer \
           \
-          -c:v mpeg2video  -vf "$CAPTION""$SCALE""format=yuva420p,hqdn3d=15" \
+          -c:v mpeg2video -threads:v 4 -thread_type:v slice -mbd simple -cmp sad -subcmp sad -trellis 0 -filter_complex "[0:v]${SCALE}scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},${CAPTION}format=yuv420p,hqdn3d=2:1.5:3:2.25[v]" -map "[v]" \
           -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v  $BITRATE_VIDEO \
           -f mpegts -blocksize 1880 \
           -mpegts_original_network_id 1 -mpegts_transport_stream_id 1 \
           -mpegts_service_id $SERVICEID \
           -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" -streamid 1:"$PIDAUDIO" \
           -metadata service_provider=$CHANNEL -metadata service_name=$CALL \
-          -muxrate $BITRATE_TS -y $OUTPUT &
+          -muxrate $BITRATE_TS -y "$OUTPUT" &
 
       elif [ "$AUDIO_CARD" == "0" ] && [ "$AUDIO_CHANNELS" == "1" ]; then
 
         # ******************************* MPEG-2 ANALOG VIDEO WITH BEEP ************************************
 
-        sudo nice -n -30 $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG -itsoffset "$ITS_OFFSET"\
+        sudo nice -n -30 $PATHRPI"/ffmpeg" -nostdin -loglevel $MODE_DEBUG -itsoffset "$ITS_OFFSET"\
           -analyzeduration 0 -probesize 2048  -fpsprobesize 0 -thread_queue_size 512\
-          -f v4l2 -framerate $VIDEO_FPS -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT"\
+          -f v4l2 $WEBCAM_CAPTURE_FORMAT -framerate $VIDEO_FPS -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT"\
           -i $VID_USB -fflags nobuffer \
           \
-          -f lavfi -ac 1 \
+          -f lavfi \
           -i "sine=frequency=500:beep_factor=4:sample_rate=44100:duration=0" \
           \
-          -c:v mpeg2video -vf "$CAPTION""$SCALE""format=yuva420p,hqdn3d=15" \
+          -c:v mpeg2video -threads:v 4 -thread_type:v slice -mbd simple -cmp sad -subcmp sad -trellis 0 -filter_complex "[0:v]${SCALE}scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},${CAPTION}format=yuv420p,hqdn3d=2:1.5:3:2.25[v]" -map "[v]" -map 1:a:0 \
           -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v  $BITRATE_VIDEO\
           -f mpegts -blocksize 1880 -acodec mp2 -b:a 64K -ar 44100 -ac $AUDIO_CHANNELS\
           -mpegts_original_network_id 1 -mpegts_transport_stream_id 1 \
           -mpegts_service_id $SERVICEID \
           -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" -streamid 1:"$PIDAUDIO" \
           -metadata service_provider=$CHANNEL -metadata service_name=$CALL \
-          -muxrate $BITRATE_TS -y $OUTPUT &
+          -muxrate $BITRATE_TS -y "$OUTPUT" &
 
       else
 
@@ -1630,24 +1491,29 @@ fi
         # PCR PID ($PIDSTART) seems to be fixed as the same as the video PID.  
         # PMT, Vid and Audio PIDs can all be set.
 
-#        sudo nice -n -30 $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG -itsoffset "$ITS_OFFSET"\
-        $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG -itsoffset "$ITS_OFFSET"\
+        # Analog MPEG2 using software encoding. Includes proper colorspace stuff.
+
+        $PATHRPI"/ffmpeg" -nostdin -loglevel $MODE_DEBUG -itsoffset "$ITS_OFFSET"\
           -analyzeduration 0 -probesize 2048  -fpsprobesize 0 -thread_queue_size 512\
-          -f v4l2 -framerate $VIDEO_FPS -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT"\
+          -f v4l2 $WEBCAM_CAPTURE_FORMAT -framerate $VIDEO_FPS -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT"\
           -i $VID_USB -fflags nobuffer \
-          \
           -thread_queue_size 512 \
-          -f alsa -ac $AUDIO_CHANNELS -ar $AUDIO_SAMPLE \
-          -i hw:$AUDIO_CARD_NUMBER,0 \
           \
-          -c:v mpeg2video -vf "$CAPTION""$SCALE""format=yuva420p,hqdn3d=15" \
+          -f alsa -channels $AUDIO_CHANNELS -sample_rate $AUDIO_SAMPLE \
+          -i plughw:$AUDIO_CARD_NUMBER,0 \
+          \
+          -c:v mpeg2video -threads:v 4 -thread_type:v slice -mbd simple -cmp sad -subcmp sad -trellis 0 \
+          -filter_complex "[0:v]${SCALE}scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},${CAPTION}format=yuv420p,hqdn3d=2:1.5:3:2.25[v];[1:a]${AUDIO_FILTER}[a]" -map "[v]" -map "[a]" \
           -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v  $BITRATE_VIDEO\
-          -f mpegts -blocksize 1880 -acodec mp2 -b:a 64K -ar 44100 -ac $AUDIO_CHANNELS\
+          \
+          -color_range 1  -colorspace 1 -color_trc 1 -color_primaries 1 -bf 0   \
+          -blocksize 1880 -acodec mp2 -b:a 64K -ar 44100 -ac $AUDIO_CHANNELS\
           -mpegts_original_network_id 1 -mpegts_transport_stream_id 1 \
           -mpegts_service_id $SERVICEID \
           -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" -streamid 1:"$PIDAUDIO" \
           -metadata service_provider=$CHANNEL -metadata service_name=$CALL \
-          -muxrate $BITRATE_TS -y $OUTPUT &
+          -muxrate $BITRATE_TS -y -f mpegts "$OUTPUT" &
+
       fi
 
       if [ "$MODE_INPUT" == "ANALOGMPEG-2" ] || [ "$MODE_INPUT" == "ANALOG16MPEG-2" ]; then
@@ -1666,7 +1532,7 @@ fi
       rm /home/pi/tmp/contest.jpg >/dev/null 2>/dev/null
 
       # Set size of contest numbers image up front to save resizing afterwards
-      CNGEOMETRY="720x576"
+      CNGEOMETRY="720x480"
       if [ "$DISPLAY" == "Element14_7" ]; then
         CNGEOMETRY="800x480"
       fi
@@ -1766,8 +1632,7 @@ fi
           $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG -thread_queue_size 2048 \
             -f image2 -loop 1 \
             -i $IMAGEFILE \
-            -framerate 25 -video_size 720x576 -c:v h264_omx -b:v 576k \
-            $VF $CAPTION \
+            -vf "scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p" -c:v h264_omx -b:v 576k \
             \
             -f flv $STREAM_URL/$STREAM_KEY &
         else
@@ -1778,7 +1643,7 @@ fi
             -f alsa -ac $AUDIO_CHANNELS -ar $AUDIO_SAMPLE \
             -i hw:$AUDIO_CARD_NUMBER,0 \
             \
-            -framerate 25 -video_size 720x576 -c:v h264_omx -b:v 512k \
+            -vf "scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p" -c:v h264_omx -b:v 512k \
             -ar 22050 -ac $AUDIO_CHANNELS -ab 64k            \
             -f flv $STREAM_URL/$STREAM_KEY &
         fi
@@ -1788,38 +1653,38 @@ fi
 
           # ******************************* MPEG-2 CARD WITH NO AUDIO ************************************
 
-          sudo nice -n -30 $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG \
-            -f image2 -loop 1 \
-            -framerate 5 -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" \
+          sudo nice -n -30 $PATHRPI"/ffmpeg" -nostdin -loglevel $MODE_DEBUG \
+            -re -loop 1 \
+            -framerate 5 \
             -i $IMAGEFILE \
             \
-            -vf fps=10 -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v  $BITRATE_VIDEO\
+            -filter_complex "[0:v]scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p[v]" -map "[v]" -c:v mpeg2video -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v $BITRATE_VIDEO \
             -f mpegts  -blocksize 1880 \
             -mpegts_original_network_id 1 -mpegts_transport_stream_id 1 \
             -mpegts_service_id $SERVICEID \
             -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" -streamid 1:"$PIDAUDIO" \
             -metadata service_provider=$CHANNEL -metadata service_name=$CALL \
-            -muxrate $BITRATE_TS -y $OUTPUT &
+            -muxrate $BITRATE_TS -y "$OUTPUT" &
 
         elif [ "$AUDIO_CARD" == "0" ] && [ "$AUDIO_CHANNELS" == "1" ]; then
 
           # ******************************* MPEG-2 CARD WITH BEEP ************************************
 
-          sudo nice -n -30 $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG \
-            -f image2 -loop 1 \
-            -framerate 5 -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" \
+          sudo nice -n -30 $PATHRPI"/ffmpeg" -nostdin -loglevel $MODE_DEBUG \
+            -re -loop 1 \
+            -framerate 5 \
             -i $IMAGEFILE \
             \
-            -f lavfi -ac 1 \
+            -f lavfi \
             -i "sine=frequency=500:beep_factor=4:sample_rate=44100:duration=0" \
             \
-            -vf fps=10 -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v  $BITRATE_VIDEO\
+            -filter_complex "[0:v]scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p[v]" -map "[v]" -c:v mpeg2video -map 1:a:0 -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v $BITRATE_VIDEO \
             -f mpegts  -blocksize 1880 -acodec mp2 -b:a 64K -ar 44100 -ac $AUDIO_CHANNELS\
             -mpegts_original_network_id 1 -mpegts_transport_stream_id 1 \
             -mpegts_service_id $SERVICEID \
             -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" -streamid 1:"$PIDAUDIO" \
             -metadata service_provider=$CHANNEL -metadata service_name=$CALL \
-            -muxrate $BITRATE_TS -y $OUTPUT &
+            -muxrate $BITRATE_TS -y "$OUTPUT" &
 
         else
 
@@ -1828,27 +1693,28 @@ fi
           # PCR PID ($PIDSTART) seems to be fixed as the same as the video PID.  
           # PMT, Vid and Audio PIDs can all be set. nice -n -30 
 
-          sudo $PATHRPI"/ffmpeg" -loglevel $MODE_DEBUG -itsoffset "$ITS_OFFSET" \
+          sudo $PATHRPI"/ffmpeg" -nostdin -loglevel $MODE_DEBUG -itsoffset "$ITS_OFFSET" \
             -thread_queue_size 512 \
-            -f image2 -loop 1 \
-            -framerate 5 -video_size "$VIDEO_WIDTH"x"$VIDEO_HEIGHT" \
+            -re -loop 1 \
+            -framerate 5 \
             -i $IMAGEFILE \
             \
             -thread_queue_size 512 \
-            -f alsa -ac $AUDIO_CHANNELS -ar $AUDIO_SAMPLE \
-            -i hw:$AUDIO_CARD_NUMBER,0 \
+            -f alsa -channels $AUDIO_CHANNELS -sample_rate $AUDIO_SAMPLE \
+            -i plughw:$AUDIO_CARD_NUMBER,0 \
             \
-            -vf fps=10 -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v  $BITRATE_VIDEO \
+            -filter_complex "[0:v]scale=${TX_WIDTH}:${TX_HEIGHT},setsar=${TX_SAR},fps=${TX_FPS},format=yuv420p[v];[1:a]${AUDIO_FILTER}[a]" -map "[v]" -c:v mpeg2video -map "[a]" -b:v $BITRATE_VIDEO -minrate:v $BITRATE_VIDEO -maxrate:v $BITRATE_VIDEO \
             -f mpegts  -blocksize 1880 -acodec mp2 -b:a 64K -ar 44100 -ac $AUDIO_CHANNELS\
             -mpegts_original_network_id 1 -mpegts_transport_stream_id 1 \
             -mpegts_service_id $SERVICEID \
             -mpegts_pmt_start_pid $PIDPMT -streamid 0:"$PIDVIDEO" -streamid 1:"$PIDAUDIO" \
             -metadata service_provider=$CHANNEL -metadata service_name=$CALL \
-            -muxrate $BITRATE_TS -y $OUTPUT &
+            -muxrate $BITRATE_TS -y "$OUTPUT" &
         fi
       ;;
     esac
   ;;
+
 # ============================================ H264 FROM C920 =============================
 
   "C920H264" | "C920HDH264" | "C920FHDH264")
@@ -1876,21 +1742,9 @@ fi
       ;;
     esac
 
-    # Now set the camera resolution and H264 output
-    case "$MODE_INPUT" in
-      C920H264)
-        v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=640,height=480,pixelformat=1 \
-          --set-ctrl power_line_frequency=1
-      ;;
-      C920HDH264)
-        v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=1280,height=720,pixelformat=1 \
-          --set-ctrl power_line_frequency=1
-      ;;
-      C920FHDH264)
-        v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=1920,height=1080,pixelformat=1 \
-          --set-ctrl power_line_frequency=1
-      ;;
-    esac
+    # Use the camera's native 480-line H264 mode.
+    v4l2-ctl --device="$VID_WEBCAM" --set-fmt-video=width=640,height=480,pixelformat=1 \
+      --set-ctrl power_line_frequency=1
 
     # And send the camera stream with audio to the fifo
 

@@ -1,3 +1,9 @@
+20261227
+Fixed install sources
+Updated FFMPEG (from https://github.com/Marx1/portsdown4_NTSC)
+Updated FFMPEG MPEG2 settings (From https://github.com/Marx1/portsdown4_NTSC) - Specifically Audio compressor/expander, and video resolution.
+
+
 202512150
 Amend the sources.list to legacy
 

@@ -1,5 +1,15 @@
 ![portsdown banner](/doc/img/Buster_Header_Image.JPG)
-# Portsdown 2020 Build
+# Portsdown 2020 Build for W6CX and Fred Board
+
+
+**THIS IS A NTSC/W6CX SPECIFIC BUILD**
+
+This build has customizations designed for the W6CX ATV repeater in Norhtern California. The main changes are enforcing/fixing the NTSC Resalutions, doing some audio  balancing, and fixing install apt sources.
+
+This build ONLY supports//fixes the Fred Coe WB6ASU board/Portsdown board. 
+
+**DO NOT USE THIS BUILD FOR SDRs.**  Migrate to a Pi4 for that.
+
 
 **The Portsdown 2020** is a DVB-S and DVB-S2 digital television transmitter and receiver for the Raspberry Pi 3B and 3B+.  Although named 2020, this software continues to be updated in 2023 and is sometimes referrred to as the Portsdown 3.  The core of the transmitter was written by Evariste Courjaud F5OEO and is maintained by him.  This BATC Version, known as the Portsdown Transmitter, has been developed by a team of BATC members for use with a LimeSDR Mini, a DATV Express PCB or an external synthesized oscillator and modulator/filter board to produce a signal suitable for driving a high power amateur television transmitter on the amateur bands.  The intention is that the design should be reproducible by someone who has never used Linux before.  Detailed instructions on loading the software are listed below, and further details of the complete transmitter design and build are on the BATC Wiki at https://wiki.batc.org.uk/The_Portsdown_Transmitter.  There is a Forum for discussion of the project here: https://forum.batc.org.uk/viewforum.php?f=103
 
